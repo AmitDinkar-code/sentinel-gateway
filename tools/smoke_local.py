@@ -1,6 +1,6 @@
 """Run the gateway + Python catalog over real loopback HTTP.
 
-Reconstructed verification helper (not an original Appendix A listing). Java is
+Local HTTP verification helper. Java is
 intentionally absent in this smoke test; the resulting circuit-breaker behavior is
 checked instead of claiming the full polyglot deployment was tested. Only sends
 synthetic demo traffic to local child processes owned by this script.

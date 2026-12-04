@@ -1,4 +1,4 @@
-"""Routing, retries and breaker contract from the source PDF."""
+"""Routing, retries and circuit-breaker contract tests."""
 import asyncio
 
 import httpx

@@ -1,241 +1,95 @@
-# Sentinel Gateway — source reconstruction
+# Sentinel Gateway
 
-> **Attribution:** Reconstructed for personal learning from Viraj Vekariya's *Book 3 — Sentinel Gateway*. The original architecture, implementation listings, and historical benchmark results belong to the original project. Files not printed in the book are recreated from its specification, not claimed to be byte-for-byte copies. See [RECONSTRUCTION.md](RECONSTRUCTION.md) for what was recovered, what was rebuilt, and what was verified. Obtain permission and check applicable licensing before redistributing the original implementation.
+A polyglot API gateway with native C++17 rate limiting, behavioral anomaly detection, resilient HTTP forwarding and operational telemetry.
 
-The original author's demo links are retained below as historical references; they do not represent a deployment of this repository.
+## Highlights
 
-**[▶ Live demo](https://viraj-vekariya.github.io/01-sentinel-gateway/)** — the token bucket 
-runs in your browser, [verified against the compiled C++ extension](tools/check_js_matches_native.py).
-
-**[⇧ Deploy your own copy](https://render.com/deploy?repo=https://github.com/viraj-vekariya/01-sentinel-gateway)** — one click builds `render.yaml` on Render's free tier: the gateway and its 
-Python upstream in one container. No card, no configuration.
-
-**[◆ Live API](https://sentinel-gateway-24sd.onrender.com)** — the real gateway. The C++ token 
-bucket is loaded natively - send `x-api-key` with `x-tier: free` and burst it to see 429s with 
-a computed `retry_after_sec`. `pricing-java` is undeployed, so its circuit breaker is genuinely 
-OPEN; `/health` says why.
-Free tier, so a cold instance takes ~50s to wake.
-
-An API gateway in front of two polyglot backends (Python + Java), doing token-bucket
-rate limiting in a C++ extension, unsupervised anomaly scoring on request patterns,
-and human-readable explanations for anything it flags.
-
-**Original project: 4,902 lines · 64 tests reported passing · Apple M-series, CPython 3.13.9, Temurin 21**
-
-The numbers below were reported by the original author on the original project. They are not measurements of this reconstruction; local benchmark outputs are separately generated.
-
----
-
-## The finding
-
-The project started from a specific claim, taken from how this kind of thing is
-usually described:
-
-> The gateway takes the limiter lock on every request. In pure Python that path holds
-> the GIL, so worker threads serialise through it. Move the token bucket into a C++
-> extension that releases the GIL and throughput will scale with threads.
-
-**That claim is false, and the benchmark says so plainly.** Releasing the GIL around
-a ~200 nanosecond critical section costs far more than the section it protects.
-
-Four arms, same algorithm, same striping, 40,000 requests per thread, best of 5
-(`bench/bench_ratelimit.py`, results in `outputs/bench_ratelimit.json`):
-
-| threads | python | native, GIL held | native, GIL released | native, batched |
-|--------:|-------:|-----------------:|---------------------:|----------------:|
-| 1 | 2,162,182 | 5,448,324 | 4,939,771 | 7,088,951 |
-| 2 | 2,188,189 | 5,349,441 | 2,044,354 | 6,933,911 |
-| 4 | 2,206,889 | 5,433,998 | 994,121 | 6,934,349 |
-| 8 | 2,198,409 | 5,386,000 | **457,670** | 6,976,453 |
-
-*requests/second*
-
-Each arm isolates exactly one variable, so the effect decomposes:
-
-| what changed | effect at 8 threads |
-|---|---|
-| compiled instead of interpreted | **2.45×** faster |
-| ...then released the GIL per call | **0.08×** — a 12× *pessimisation* |
-| ...then amortised one release over a 256-batch | **15.24×** recovery |
-| net, best arm vs pure Python | **3.17×** |
-Two things worth saying out loud:
-
-1. **Nothing scales with threads.** Every arm sits at ~1.0× going from 1 to 8 threads.
-   The Python-side loop holds the GIL regardless of what the extension does, so a
-   gateway's concurrency has to come from async I/O, not from threading the limiter.
-2. **The measurement changed the code.** `gateway/ratelimit/limiter.py` calls
-   `check_holding_gil` on the request path. The GIL-releasing entry point is kept —
-   it is correct for `check_batch`, where one release covers 256 operations — and
-   keeping both is what made the decomposition above possible at all.
-
-## Why the flag is not the score
-
-Second measured result, from the end-to-end run (`outputs/e2e_results.json`).
-
-The detector scores every request. The obvious thing is to flag when the score crosses
-the threshold. On identical traffic — 8 well-behaved clients, one burst client, one
-scanner — that gives:
-
-| flagging rule | worst normal | weakest anomaly | margin | false positives |
-|---|---:|---:|---:|---:|
-| this request's score | 0.7666 | 0.8574 | **0.0908** | 1 |
-| median of last 8 scores | 0.2826 | 0.8301 | **0.5476** | 0 |
-
-**6× wider separation, zero false positives.** The reason is that a cold gateway's
-baseline is unstable, and taking a maximum over time will always find that transient.
-A client that is genuinely misbehaving stays elevated; a normal client does not.
-
-## What the detector actually does
-
-Also worth stating, because it contradicts the design it started with: **the
-IsolationForest is not what produces these results.**
-
-Fitted on 5 clients it gave the scanner and the burst client the *identical* saturated
-score (0.8049) and put a normal client at 0.7607 — a margin of 0.04 and a false
-positive. The robust z-score on the same data separated them by orders of magnitude.
-A forest that isolates points needs a population to isolate them from; five points is
-not one. It is now gated behind `min_clients_for_forest=50`, and below that the
-"fallback" is simply the better detector.
-
-## End-to-end, on the real HTTP surface
-
-`bench/demo_traffic.py` drives four traffic shapes at a running gateway and reads its
-own metrics back:
-
-```
-normal   80 requests, 8 clients, irregular spacing     -> the control
-pricing  30 requests to the JAVA upstream              -> polyglot routing
-burst    60 concurrent from one client                 -> should hit the RATE LIMITER
-scanner  90 metronomic 404s across 90 distinct paths   -> should hit the DETECTOR
-```
-
-Result:
-
-- burst → **45 of 60 rejected with 429**, none with a 5xx. The gateway rate-limited
-  the burst rather than being rate-limited by it.
-- scanner → flagged, sustained score **0.87**, margin **0.4961** over the worst normal
-  client, **zero false positives**.
-- the reason it gives:
-  > `sustained 0.87 over 8 requests: request rate unusually high (69.2 MAD); path entropy 
-unusually high (50.0 MAD)`
-
-The division of labour is the point: the burst client was handled by the **rate
-limiter**, the scanner by the **anomaly detector**. Those are different mechanisms
-answering different questions — *too many?* versus *wrong shape?* — and a gateway that
-conflated them would catch one and miss the other.
-
----
+- Token bucket and sliding-window rate limiting, with 16 striped mutexes and a pure Python fallback.
+- Four-arm GIL benchmark comparing Python, native calls with the GIL held or released, and batched native calls.
+- FastAPI reverse proxy with longest-prefix routing, asynchronous HTTP forwarding, retries and circuit breakers.
+- Python catalog and Java Spring Boot pricing services.
+- Ten traffic features, MAD-based robust scoring, optional IsolationForest and sustained median scoring.
+- SQLite event storage, React dashboard and deterministic or optional LLM explanations.
 
 ## Architecture
 
-```
-                 ┌──────────────────────────────────────────┐
-   client ──────▶│  Sentinel Gateway  (FastAPI, :8000)      │
-                 │                                          │
-                 │  1 identify    api key ─▶ client, tier    │
-                 │  2 rate limit  ◀── C++ token bucket       │
-                 │  3 route       longest prefix match       │
-                 │  4 forward     retry + circuit breaker    │
-                 └───────┬───────────────────────┬──────────┘
-                         │                       │
-              /api/catalog│                       │/api/pricing
-                         ▼                       ▼
-              ┌────────────────────┐   ┌────────────────────┐
-              │ catalog  (Python)  │   │ pricing   (Java)   │
-              │ FastAPI    :8101   │   │ Spring Boot :8102  │
-              └────────────────────┘   └────────────────────┘
-
-        after the response is sent (BackgroundTasks):
-          5 observe   features ─▶ score ─▶ sustained median
-          6 explain   if flagged: template, or LLM if a key is set
+```mermaid
+flowchart TD
+    A[Client] --> B[FastAPI gateway]
+    B --> C[Identity and native rate limiter]
+    C --> D[Router and resilient proxy]
+    D --> E[Python catalog]
+    D --> F[Java pricing]
+    B -. Post-response observation .-> G[Feature extraction and anomaly scoring]
+    G --> H[SQLite and explanations]
+    H --> I[React dashboard]
 ```
 
-Steps 5 and 6 run **after** the response. Observability must never add latency to, or
-be able to take down, the traffic it observes. Rate limiting is step 2 for the mirror
-reason: a request that will be rejected should be rejected before it costs a socket.
+Rate limiting runs before forwarding. Observation and explanation run after the response, keeping those operations outside the triggering request's critical path.
 
-## Layout
+## Performance
 
-| path | lines | what |
-|---|---:|---|
-| `native/src/` | 487 | C++17 token bucket + sliding window, striped locks, pybind11 |
-| `gateway/` | 2,170 | FastAPI app, limiter policy, proxy, anomaly, explanations, store |
-| `services/python-service/` | 149 | catalog upstream |
-| `services/java-service/` | 287 | pricing upstream, Spring Boot |
-| `dashboard/` | 281 | React ops console |
-| `bench/` | 452 | the GIL benchmark and the end-to-end traffic driver |
-| `tests/` | 687 | 64 tests |
-| `infra/` + CI + Makefile | 389 | Dockerfiles, compose, Fly/Render, GitHub Actions |
+Measured on Linux x86_64, CPython 3.13.5, with 40,000 checks per thread, five repeats, and batches of 256.
 
-## Run it
+| Threads | Python | C++ GIL held | C++ GIL released | C++ batched |
+|---:|---:|---:|---:|---:|
+| 1 | 1,387,267 | 2,597,074 | 2,331,914 | 3,353,060 |
+| 2 | 1,285,047 | 2,564,503 | 1,009,784 | 3,593,604 |
+| 4 | 1,309,734 | 2,460,881 | 210,458 | 2,651,154 |
+| 8 | 1,291,988 | 2,485,786 | 154,545 | 2,894,500 |
 
-For the full local stack, install Docker Desktop (or Docker Engine with Compose) and run `docker compose up --build` from the project root. Open http://localhost:8000. This starts the gateway, Python catalog, and Java pricing containers; no external model API key is required. On Windows, Docker Desktop or WSL2 is recommended for the native C++ build.
+Values are rate-limiter checks per second, not HTTP throughput. At eight threads, native GIL-held checks achieved 1.92x Python throughput; releasing the GIL per call was 16.1x slower than holding it; batching recovered 18.73x over per-call release. The gateway therefore holds the GIL for individual native checks.
 
-For a non-containerized setup, use Python 3.11–3.13 (conventional GIL-enabled CPython for the benchmark), a C++17 compiler, JDK 21, Maven, and GNU Make. Create and activate a virtual environment first. The original source listing is retained with small build and extraction repairs described in `RECONSTRUCTION.md`.
+## Validation
+
+- Native-enabled automated suite: 64 passed.
+- Python fallback: 50 passed; 14 native-only tests skipped.
+- Local HTTP smoke test: 80/80 normal requests succeeded; 45/60 burst requests returned HTTP 429; scanner flagged; zero of eight normal clients flagged.
+- JavaScript token-bucket parity and pricing circuit-breaker failure path verified.
+
+See [BENCHMARKS.md](BENCHMARKS.md) for methods, raw results and verification limits.
+
+## Run locally
+
+Install Docker with Compose and run:
 
 ```bash
-make setup          # deps + build the C++ extension
-make test           # reconstructed test suite
-make run            # catalog + pricing + gateway
-# Open http://localhost:8000 in your browser
+docker compose up --build
 ```
 
-The dashboard has four buttons that generate the four traffic shapes above, so the
-rate limiter tripping and the detector firing are both visible live. Traffic is driven
-from the browser, not from a server endpoint — a gateway that ships a route which
-makes it attack itself would be shipping an SSRF surface on its own ops console.
+Open http://localhost:8000. For a native setup, use Python 3.11–3.13, a C++17 compiler, JDK 21, Maven and GNU Make.
 
 ```bash
-make bench          # the GIL benchmark
-make demo           # end-to-end, writes outputs/e2e_results.json
-make docker         # full stack in containers
+make setup
+make test
+make run
+make bench
+make demo
 ```
 
-Deploy: `fly deploy --config infra/fly.toml --dockerfile infra/Dockerfile.gateway`.
-Fly and Render both build the image remotely, so no local Docker daemon is required.
+For a local HTTP smoke test after building the extension:
 
-**No API key is needed for anything.** Explanations default to deterministic templates;
-set `ANTHROPIC_API_KEY` and `SENTINEL_LLM_PROVIDER=anthropic` to use a model instead.
-The template path is also the control that shows whether the model earns its latency.
+```bash
+python tools/smoke_local.py
+```
 
-## Six bugs reported in the original project
+Explanations default to offline templates. Optional Anthropic integration requires `ANTHROPIC_API_KEY` and `SENTINEL_LLM_PROVIDER=anthropic`.
 
-Listed because they are the honest history of the build, and because each one is a
-better interview answer than the feature it sits under.
+## Repository layout
 
-1. **`:memory:` gives every connection its own database.** The thread-local pool handed
-   each thread an empty one; writes vanished. → shared-cache URI.
-2. **Shared-cache SQLite takes a *table* lock and ignores `timeout`.** Three concurrent
-   writers produced `database table is locked` and dropped rows. → write mutex.
-3. **A fixed shared-cache *name* made every `Store(":memory:")` the same database**, so
-   independent tests saw each other's rows. → per-instance name.
-4. **`min_history` conflated two thresholds** — clients needed to fit, versus
-   observations per client. Seven real clients could never satisfy a value of 30, so the
-   detector silently scored everything 0.0 forever. → split into `min_clients` and
-   `min_observations`.
-5. **MAD collapse.** When a feature's median is 0, the robust scale estimate is 0 and
-   every deviation divided by it ran to 1e9 — reason strings literally read
-   `1000000000.0 MAD`. → relative *and* absolute scale floors.
-6. **Integration tests assumed no upstream was running** and failed on a machine where
-   the demo services were up. → pinned to dead ports.
-
-## Reproduced results for this reconstruction
-
-The full rate-limiter benchmark was executed on Linux x86_64 / CPython 3.13.5. At eight threads the C++ GIL-holding path was 1.924x faster than pure Python, per-call release had 0.062x its throughput, and batching recovered 18.729x over per-call release. These differ from the original author's hardware-specific measurements above but reproduce the qualitative finding. See `outputs/reproduced_benchmark.json` for the actual measured values.
-
-The recreated test suite passed all 64 tests with the extension present. With the extension hidden and Python forced, 50 passed and 14 native-specific tests were skipped. The new `tools/smoke_local.py` helper also checked real HTTP forwarding to the catalog, 429 responses, sustained scanner flagging, offline explanations, event persistence and the circuit breaker for an absent Java upstream. Its output is in `outputs/reproduced_e2e.json`. The complete Java/Spring Boot and Docker deployment was not run in the reconstruction environment.
+| Directory | Responsibility |
+|---|---|
+| native/ | C++ rate limiter and Python bindings |
+| gateway/ | Routing, policy, scoring, storage and telemetry |
+| services/ | Python and Java upstreams |
+| dashboard/ | React operations console |
+| bench/ | Performance and traffic experiments |
+| tests/ | Automated test suite |
+| docs/ | Browser token-bucket demo |
+| infra/ | Container and deployment configuration |
 
 ## Known limits
 
-- Rate-limit state is **per-process and in-memory**. Two replicas enforce two
-  independent limits. Sharing it needs Redis or a consistent-hash router, and that is
-  a real design change, not a config flag.
-- The anomaly baseline is per-process too, so replicas learn different norms.
-- The IsolationForest path is implemented and tested but does not activate below 50
-  clients. The measured results above are the robust-z detector.
-- Benchmarked on one machine. The GIL result should hold on any CPython with the GIL
-  enabled, but it has not been re-measured on x86 or on a free-threaded build.
-- The dashboard is an ops console with no authentication. It is fine behind a private
-  network and wrong on the public internet.
+Rate-limit and anomaly state are process-local. The operations dashboard is unauthenticated, and demo identity/tier headers are trusted. Use locally or behind appropriate access controls. Full Java and Docker execution, hosted deployment, and live LLM integration were not verified in the measured environment.
 
-See `DECISIONS.md` for why each algorithm was chosen and what was rejected.
+See [DECISIONS.md](DECISIONS.md) for design rationale, [FILE_MANIFEST.md](FILE_MANIFEST.md) for the file index and [ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md) for credits and provenance.

@@ -1,4 +1,4 @@
-/* Reconstructed from the token-bucket equations and verification cases in Book 3. */
+/* Browser implementation of token-bucket equations. */
 (function (root) {
   'use strict';
   function makeBucket(capacity, refillPerSec, now = 0) {

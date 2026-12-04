@@ -1,4 +1,4 @@
-> Reference design decisions recovered from the original author’s project documentation. Statements about measurements and development history refer to that original project.
+> Design rationale and historical experiment context; see [ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md) and [BENCHMARKS.md](BENCHMARKS.md) for attribution and current measurements.
 
 # Decisions — Sentinel Gateway
 

@@ -1,4 +1,4 @@
-"""Fixtures reconstructed from the test specification in Chapter 18 of Book 3."""
+"""Shared test fixtures for gateway and limiter verification."""
 from __future__ import annotations
 
 import httpx

@@ -95,7 +95,7 @@ def test_scores_reproducible_for_identical_input():
     f=features(rate=80,entropy=.9)
     for i in range(10): assert a.score(f,'x')==b.score(f,'x')
     # The reference code also has the optional forest path. Exercise its seeded
-    # reproducibility without changing the reconstructed 64-test contract count.
+    # reproducibility without changing the 64-test contract count.
     if SKLEARN_AVAILABLE:
         larger={f'client-{i}':features(rate=1.+i*.03, entropy=(i%7)*.03).as_vector()
                 for i in range(60)}
