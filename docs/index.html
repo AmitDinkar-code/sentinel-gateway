@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sentinel Gateway | Token bucket demo</title>
+<style>
+:root {color-scheme:dark; font-family:system-ui; background:#0b0f14; color:#e6edf3}
+main{max-width:760px;margin:40px auto;padding:24px} h1{margin-bottom:4px} p{color:#8b9bb0;line-height:1.55}
+.panel{background:#131a23;border:1px solid #243040;border-radius:12px;padding:20px;margin-top:24px}
+.controls{display:flex;gap:14px;flex-wrap:wrap} label{display:flex;flex-direction:column;gap:6px;color:#8b9bb0}
+input,button{background:#182230;color:#e6edf3;border:1px solid #344456;padding:10px;border-radius:6px;font:inherit}
+input{width:120px}button{cursor:pointer}button:hover{border-color:#4da3ff}
+.meter{height:28px;background:#243040;border-radius:5px;overflow:hidden;margin:12px 0}.fill{height:100%;background:#4da3ff;transition:width .15s}
+.stats{display:flex;gap:24px;flex-wrap:wrap}.stat strong{font-size:26px;display:block}.stat{color:#8b9bb0}#log{font:13px monospace;white-space:pre-wrap;max-height:230px;overflow:auto;color:#b9c9dd}
+a{color:#4da3ff}
+</style>
+</head>
+<body><main>
+<h1>Sentinel Gateway</h1><p>Interactive, browser-only token-bucket demonstration. This page sends no network traffic. It is a reconstruction of the static demo described by Viraj Vekariya in Book 3.</p>
+<div class="panel"><div class="controls"><label>Capacity<input id="capacity" type="number" min="1" max="100" value="5"></label><label>Tokens / sec<input id="rate" type="number" min="0.1" max="100" step="0.1" value="2"></label><button id="reset">Reset policy</button></div>
+<div class="meter"><div class="fill" id="fill"></div></div><div class="stats"><div class="stat"><strong id="tokens">5</strong>Remaining tokens</div><div class="stat"><strong id="allowed">0</strong>Allowed</div><div class="stat"><strong id="denied">0</strong>429 rejected</div><div class="stat"><strong id="time">0</strong>Elapsed seconds</div></div></div>
+<div class="panel"><div class="controls"><button id="send">Send 1 request</button><button id="burst">Burst 10 requests</button><button id="wait">Advance 1 second</button></div><p id="status" role="status">Bucket starts full.</p><div id="log"></div></div>
+<p>The full monitoring dashboard runs at <code>http://localhost:8000</code> when the local gateway is started.</p>
+</main><script src="bucket.js"></script><script>
+const $=id=>document.getElementById(id); let bucket,now,allowed,denied;
+function render(){ $('tokens').textContent=bucket.tokens.toFixed(2);$('allowed').textContent=allowed;$('denied').textContent=denied;$('time').textContent=now.toFixed(1);$('fill').style.width=(bucket.tokens/bucket.capacity*100)+'%'; }
+function reset(){try{bucket=SentinelBucket.makeBucket(Number($('capacity').value),Number($('rate').value));now=allowed=denied=0;$('log').textContent='';$('status').textContent='Bucket starts full.';render()}catch(e){$('status').textContent=e.message}}
+function send(n){for(let i=0;i<n;i++){const r=SentinelBucket.tryConsume(bucket,1,now);if(r.allowed)allowed++;else denied++;const s=r.allowed?'200 allowed':'429 retry after '+r.retryAfter.toFixed(3)+'s';$('log').textContent=`t=${now.toFixed(1)}  ${s}\n`+$('log').textContent;$('status').textContent=s;}render()}
+$('reset').onclick=reset;$('send').onclick=()=>send(1);$('burst').onclick=()=>send(10);$('wait').onclick=()=>{now++;SentinelBucket.tryConsume(bucket,0,now);$('status').textContent='One second elapsed.';render()};reset();
+</script></body></html>

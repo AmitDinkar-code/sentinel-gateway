@@ -1,0 +1,169 @@
+{
+  "environment": {
+    "python": "3.13.5",
+    "machine": "x86_64",
+    "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "gil_enabled": true
+  },
+  "config": {
+    "requests_per_thread": 40000,
+    "repeats": 5,
+    "distinct_clients": 512,
+    "stripes": 16,
+    "thread_counts": [
+      1,
+      2,
+      4,
+      8
+    ]
+  },
+  "samples": [
+    {
+      "backend": "python",
+      "threads": 1,
+      "requests": 40000,
+      "seconds": 0.028834,
+      "throughput": 1387266.7,
+      "per_request_us": 0.7208
+    },
+    {
+      "backend": "native_hold_gil",
+      "threads": 1,
+      "requests": 40000,
+      "seconds": 0.015402,
+      "throughput": 2597073.6,
+      "per_request_us": 0.385
+    },
+    {
+      "backend": "native_release_gil",
+      "threads": 1,
+      "requests": 40000,
+      "seconds": 0.017153,
+      "throughput": 2331913.9,
+      "per_request_us": 0.4288
+    },
+    {
+      "backend": "native_batched",
+      "threads": 1,
+      "requests": 40000,
+      "seconds": 0.011929,
+      "throughput": 3353060.5,
+      "per_request_us": 0.2982
+    },
+    {
+      "backend": "python",
+      "threads": 2,
+      "requests": 80000,
+      "seconds": 0.062255,
+      "throughput": 1285046.9,
+      "per_request_us": 0.7782
+    },
+    {
+      "backend": "native_hold_gil",
+      "threads": 2,
+      "requests": 80000,
+      "seconds": 0.031195,
+      "throughput": 2564502.9,
+      "per_request_us": 0.3899
+    },
+    {
+      "backend": "native_release_gil",
+      "threads": 2,
+      "requests": 80000,
+      "seconds": 0.079225,
+      "throughput": 1009783.5,
+      "per_request_us": 0.9903
+    },
+    {
+      "backend": "native_batched",
+      "threads": 2,
+      "requests": 80000,
+      "seconds": 0.022262,
+      "throughput": 3593603.8,
+      "per_request_us": 0.2783
+    },
+    {
+      "backend": "python",
+      "threads": 4,
+      "requests": 160000,
+      "seconds": 0.122162,
+      "throughput": 1309734.0,
+      "per_request_us": 0.7635
+    },
+    {
+      "backend": "native_hold_gil",
+      "threads": 4,
+      "requests": 160000,
+      "seconds": 0.065017,
+      "throughput": 2460881.3,
+      "per_request_us": 0.4064
+    },
+    {
+      "backend": "native_release_gil",
+      "threads": 4,
+      "requests": 160000,
+      "seconds": 0.760248,
+      "throughput": 210457.5,
+      "per_request_us": 4.7516
+    },
+    {
+      "backend": "native_batched",
+      "threads": 4,
+      "requests": 160000,
+      "seconds": 0.060351,
+      "throughput": 2651154.0,
+      "per_request_us": 0.3772
+    },
+    {
+      "backend": "python",
+      "threads": 8,
+      "requests": 320000,
+      "seconds": 0.24768,
+      "throughput": 1291987.7,
+      "per_request_us": 0.774
+    },
+    {
+      "backend": "native_hold_gil",
+      "threads": 8,
+      "requests": 320000,
+      "seconds": 0.128732,
+      "throughput": 2485785.6,
+      "per_request_us": 0.4023
+    },
+    {
+      "backend": "native_release_gil",
+      "threads": 8,
+      "requests": 320000,
+      "seconds": 2.07059,
+      "throughput": 154545.3,
+      "per_request_us": 6.4706
+    },
+    {
+      "backend": "native_batched",
+      "threads": 8,
+      "requests": 320000,
+      "seconds": 0.110554,
+      "throughput": 2894500.4,
+      "per_request_us": 0.3455
+    }
+  ],
+  "scaling_1_to_8": {
+    "python": 0.931,
+    "native_hold_gil": 0.957,
+    "native_release_gil": 0.066,
+    "native_batched": 0.863
+  },
+  "decomposition_at_8_threads": {
+    "compiled_vs_interpreted": 1.924,
+    "effect_of_releasing_gil": 0.062,
+    "effect_of_batching_releases": 18.729,
+    "net_best_vs_python": 2.24,
+    "batch_size": 256
+  },
+  "peak_throughput": {
+    "python": 1387266.7,
+    "native_hold_gil": 2597073.6,
+    "native_release_gil": 2331913.9,
+    "native_batched": 3593603.8
+  }
+}
